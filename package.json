@@ -1,0 +1,16 @@
+{
+  "name": "market-stress-tester",
+  "version": "1.0.0",
+  "description": "Multi-factor market stress testing for US and Indian markets. Analytic repricing for bonds, swaps, options and FX; regression-calibrated factor models for equities; self-validated against historical crises.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "private": true,
+  "author": "Tarush Bhusri",
+  "license": "UNLICENSED"
+}

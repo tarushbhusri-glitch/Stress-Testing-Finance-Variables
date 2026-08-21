@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market Stress Tester</title>
+<!--
+Copyright (c) 2026 Tarush Bhusri. All rights reserved.
+Unauthorised use, reproduction, modification, distribution or public display,
+in whole or in part, is prohibited without prior written permission and will
+be prosecuted to the fullest extent of applicable law.
+-->
+<style>
+:root{
+  --bg:#0b0e13; --panel:#121821; --panel2:#171f2a; --line:#212b38; --line2:#2c3948;
+  --txt:#e4ebf5; --dim:#7f8da0; --acc:#4d9fff; --up:#00c98a; --dn:#ff5470;
+  --warn:#ffb636; --purple:#a78bfa;
+  --mono:'SF Mono',ui-monospace,'Cascadia Mono','JetBrains Mono',Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:13px/1.55 var(--sans)}
+button{font:inherit;cursor:pointer;border:0;border-radius:6px}
+input,select{font:inherit;background:#0d131b;color:var(--txt);border:1px solid var(--line);
+  border-radius:5px;padding:7px 9px;outline:none}
+input:focus,select:focus{border-color:var(--acc)}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.up{color:var(--up)} .dn{color:var(--dn)} .dim{color:var(--dim)} .warn{color:var(--warn)}
+.grow{flex:1}
+
+header{display:flex;align-items:center;gap:14px;padding:0 18px;height:52px;
+  background:linear-gradient(180deg,#151c26,#101620);border-bottom:1px solid var(--line2);
+  position:sticky;top:0;z-index:30;flex-wrap:wrap}
+.brand{font-weight:800;letter-spacing:.14em;font-size:12px;color:var(--acc);
+  border-right:1px solid var(--line2);padding-right:14px;height:100%;display:flex;align-items:center}
+.chip{background:#0d131b;border:1px solid var(--line);border-radius:5px;padding:4px 10px;font-size:11px}
+.chip b{font-family:var(--mono)}
+header button{padding:8px 15px;font-size:11.5px;font-weight:600;letter-spacing:.04em}
+.b1{background:var(--acc);color:#04101f} .b2{background:var(--panel2);color:var(--txt);border:1px solid var(--line)!important}
+
+.wrap{display:grid;grid-template-columns:330px 1fr 320px;gap:12px;padding:12px;align-items:start}
+@media(max-width:1400px){.wrap{grid-template-columns:310px 1fr}}
+@media(max-width:1050px){.wrap{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  overflow:hidden;margin-bottom:12px}
+.ph{padding:9px 13px;background:linear-gradient(180deg,#1a222d,#151c26);
+  border-bottom:1px solid var(--line2);font-size:9.5px;letter-spacing:.15em;
+  color:#93a3b8;font-weight:700;display:flex;align-items:center;gap:9px}
+.pb{padding:13px}
+
+/* shocks */
+.grp{font-size:9.5px;letter-spacing:.13em;color:var(--dim);font-weight:700;
+  padding:11px 13px 5px;border-top:1px solid #16202b}
+.grp:first-child{border-top:0}
+.sk{padding:5px 13px 10px}
+.sk .row{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+.sk label{font-size:11.5px;flex:1}
+.sk .val{font-family:var(--mono);font-size:12.5px;font-weight:700;min-width:66px;text-align:right}
+.sk input[type=range]{width:100%;accent-color:var(--acc);height:4px}
+.flag{font-size:8.5px;padding:1px 5px;border-radius:3px;background:#1b2531;color:var(--dim);letter-spacing:.06em}
+.flag.IN{background:#2a2136;color:var(--purple)}
+.flag.US{background:#132132;color:var(--acc)}
+.flag.GL{background:#12261f;color:var(--up)}
+
+/* positions */
+.pos{display:flex;align-items:center;gap:8px;padding:7px 13px;border-bottom:1px solid #161e28;font-size:12px}
+.pos input{width:62px;padding:4px 6px;text-align:right;font-family:var(--mono)}
+.pos .x{background:none;color:var(--dim);padding:2px 6px;font-size:14px;line-height:1}
+.pos .x:hover{color:var(--dn)}
+
+/* results */
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:right;padding:8px 10px;color:var(--dim);font-size:9.5px;letter-spacing:.11em;
+  font-weight:700;border-bottom:1px solid var(--line2);white-space:nowrap;background:#0f151d}
+th:first-child,td:first-child{text-align:left}
+td{text-align:right;padding:7px 10px;border-bottom:1px solid #151d26;white-space:nowrap;
+  font-variant-numeric:tabular-nums}
+tbody tr:hover{background:#161f2a}
+.tag{font-size:9px;padding:2px 6px;border-radius:3px;letter-spacing:.05em;font-weight:700}
+.tag.exact{background:#0f2b20;color:var(--up)}
+.tag.est{background:#2b2410;color:var(--warn)}
+
+.hero{padding:18px;text-align:center;border-bottom:1px solid var(--line)}
+.hero .lbl{font-size:9.5px;letter-spacing:.14em;color:var(--dim);font-weight:700}
+.hero .big{font-size:38px;font-weight:800;font-family:var(--mono);letter-spacing:-.02em;margin:4px 0}
+.hero .sub{font-size:11.5px;color:var(--dim)}
+
+.bar{height:22px;background:#0d131b;border-radius:4px;overflow:hidden;position:relative;margin:3px 0}
+.bar i{position:absolute;top:0;bottom:0;display:block}
+.attr{display:flex;align-items:center;gap:9px;padding:5px 13px;font-size:11.5px}
+.attr .nm{width:150px;color:var(--dim)}
+.attr .bw{flex:1;height:14px;background:#0d131b;border-radius:3px;position:relative}
+.attr .bw i{position:absolute;top:0;bottom:0;border-radius:3px}
+.attr .vv{width:96px;text-align:right;font-family:var(--mono);font-weight:600}
+
+.note{font-size:11px;color:var(--dim);line-height:1.6;padding:11px 13px;background:#0f151d;
+  border-top:1px solid var(--line)}
+.banner{padding:11px 14px;border-radius:7px;font-size:11.5px;line-height:1.6;margin-bottom:12px}
+.banner.demo{background:#2a2109;border:1px solid #55450f;color:#ffd88a}
+.banner.info{background:#0f1d2b;border:1px solid #1d3a52;color:#a9cdf0}
+
+.ep{padding:9px 13px;border-bottom:1px solid #161e28;cursor:pointer}
+.ep:hover{background:#161f2a}
+.ep h5{font-size:12px;font-weight:600;margin-bottom:2px}
+.ep p{font-size:10.5px;color:var(--dim);line-height:1.5}
+.ep .d{font-size:9.5px;color:#5d6f85;font-family:var(--mono);margin-top:3px}
+
+#boot{position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;z-index:99;text-align:center}
+#boot h2{font-size:15px;letter-spacing:.1em;margin-bottom:8px}
+#boot p{color:var(--dim);font-size:12px;max-width:420px;line-height:1.7}
+.spin{width:26px;height:26px;border:2px solid var(--line2);border-top-color:var(--acc);
+  border-radius:50%;margin:0 auto 16px;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+footer{text-align:center;padding:16px;color:#4a5a70;font-size:10px;line-height:1.7}
+</style></head><body>
+
+<div id="boot"><div>
+  <div class="spin"></div>
+  <h2>LOADING MARKET HISTORY</h2>
+  <p>Pulling twenty years of rates, credit, equity and currency data, then calibrating
+     the factor model and back-testing it against historical crises. Up to a minute on first start.</p>
+</div></div>
+
+<header>
+  <span class="brand">STRESS TESTER</span>
+  <span class="chip"><span class="dim">DATA</span> <b id="hData">—</b></span>
+  <span class="chip"><span class="dim">AS AT</span> <b id="hDate">—</b></span>
+  <span class="chip"><span class="dim">HISTORY</span> <b id="hSpan">—</b></span>
+  <span class="grow"></span>
+  <button class="b1" onclick="runStress()">RUN STRESS TEST</button>
+  <button class="b2" onclick="resetShocks()">RESET SHOCKS</button>
+  <button class="b2" onclick="exportReport()">EXPORT REPORT</button>
+</header>
+
+<div class="wrap">
+
+  <!-- ---------- left: shocks ---------- -->
+  <div>
+    <div class="panel">
+      <div class="ph">SHOCKS <span class="grow"></span>
+        <span class="dim" id="shockCount" style="font-size:9px"></span></div>
+      <div id="shocks"></div>
+      <div class="pb" style="border-top:1px solid var(--line)">
+        <div style="display:flex;align-items:center;gap:9px">
+          <label style="font-size:11.5px;flex:1">Horizon (trading days)</label>
+          <input id="horizon" type="number" value="20" min="1" max="250" style="width:70px">
+        </div>
+        <p class="dim" style="font-size:10.5px;margin-top:7px;line-height:1.55">
+          Only affects the width of confidence bands on statistically estimated positions.
+          A shock delivered over a day carries less uncertainty than one over a quarter.</p>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:11px;font-size:11.5px;cursor:pointer">
+          <input type="checkbox" id="propagate" checked style="width:auto;accent-color:var(--acc)">
+          Move the rest of the curve too
+        </label>
+        <p class="dim" style="font-size:10.5px;margin-top:5px;line-height:1.55">
+          Shock the 10-year and the 2-year and 30-year follow, by however much they
+          historically moved with it. Turn this off to shock one tenor in isolation.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------- centre: results ---------- -->
+  <div>
+    <div id="banners"></div>
+
+    <div class="panel">
+      <div class="hero">
+        <div class="lbl">PORTFOLIO PROFIT AND LOSS</div>
+        <div class="big" id="totalPnL">—</div>
+        <div class="sub" id="totalSub">Set some shocks and run the test</div>
+      </div>
+      <div class="banner info" id="inferred" style="display:none;margin:12px 13px 0"></div>
+      <table id="results"></table>
+      <div class="note">
+        <b>Exact</b> positions are repriced from their own cashflows or an option pricing model,
+        so the only uncertainty is in the inputs. <b>Estimated</b> positions use sensitivities
+        fitted to real history: R² shows how much of that instrument's past behaviour the model
+        actually explains, and the band is a 95% interval from the regression residuals.
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="ph">ATTRIBUTION BY FACTOR</div>
+      <div id="attr" class="pb dim" style="font-size:11.5px">Run a stress test to see which factor drove the result.</div>
+    </div>
+
+    <div class="panel">
+      <div class="ph">MODEL QUALITY <span class="grow"></span>
+        <span class="dim" style="font-size:9px">measured, not claimed</span></div>
+      <div id="quality"></div>
+    </div>
+  </div>
+
+  <!-- ---------- right: portfolio and episodes ---------- -->
+  <div>
+    <div class="panel">
+      <div class="ph">PORTFOLIO <span class="grow"></span>
+        <span class="dim" id="posCount" style="font-size:9px"></span></div>
+      <div id="positions"></div>
+      <div class="pb" style="border-top:1px solid var(--line)">
+        <select id="addSel" style="width:100%;font-size:11.5px"></select>
+        <button class="b2" style="width:100%;margin-top:7px;padding:8px" onclick="addPosition()">ADD POSITION</button>
+        <p class="dim" style="font-size:10.5px;margin-top:8px;line-height:1.5">
+          Weight multiplies the instrument's base size. A weight of 5 on a $1m bond is a $5m holding.</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="ph">REPLAY A REAL CRISIS <span class="grow"></span>
+        <span class="dim" style="font-size:9px">actual moves</span></div>
+      <div id="episodes"></div>
+      <div class="note">Replay applies what genuinely happened over that window. The factor moves
+        are exact by construction, so any error is in the model's response, not the scenario.</div>
+    </div>
+
+    <div class="panel">
+      <div class="ph">DATA SOURCES</div>
+      <div id="sources" style="max-height:300px;overflow:auto"></div>
+      <div class="pb" style="border-top:1px solid var(--line)">
+        <button class="b2" style="width:100%;padding:8px" onclick="refreshData()">REFRESH FROM SOURCE</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  MARKET STRESS TESTER &nbsp;·&nbsp; © 2026 Tarush Bhusri. All rights reserved.<br>
+  Unauthorised use, reproduction or distribution is prohibited and will be prosecuted.<br>
+  Educational and analytical use. Not investment advice.
+</footer>
+
+<script>
+let ST=null, SHOCKS={}, POSITIONS=[], LAST=null;
+
+const money=n=>{if(n==null||!isFinite(n))return '—';
+  const s=n<0?'-':'', v=Math.abs(n);
+  if(v>=1e9)return s+'$'+(v/1e9).toFixed(2)+'bn';
+  if(v>=1e6)return s+'$'+(v/1e6).toFixed(2)+'m';
+  if(v>=1e3)return s+'$'+(v/1e3).toFixed(1)+'k';
+  return s+'$'+v.toFixed(0);};
+const money0=n=>(n<0?'-':'')+'$'+Math.abs(n||0).toLocaleString('en-US',{maximumFractionDigits:0});
+const pct=n=>(n>=0?'+':'')+(n||0).toFixed(2)+'%';
+const cls=n=>n>0?'up':n<0?'dn':'dim';
+const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+async function api(p,b){
+  const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+  return r.json();
+}
+
+/* ---------- boot ---------- */
+async function init(){
+  const d=await api('/api/state');
+  if(!d.ok){ setTimeout(init,3000); return; }
+  ST=d;
+  document.getElementById('boot').style.display='none';
+  document.getElementById('hData').textContent = d.demo ? 'DEMO (synthetic)' : d.liveSeries+'/'+d.totalSeries+' live';
+  document.getElementById('hData').className = d.demo ? 'warn' : 'up';
+  document.getElementById('hDate').textContent = d.market._date || '—';
+  document.getElementById('hSpan').textContent = d.span ? d.span.from.slice(0,4)+'–'+d.span.to.slice(0,4) : '—';
+  renderBanners(); renderShocks(); renderPresetSelect(); renderPositions();
+  renderEpisodes(); renderQuality(); renderSources();
+  // a sensible starting portfolio so the tool is useful immediately
+  if(!POSITIONS.length){
+    ['UST10','USHY5','SPX','SPXPUT','GSEC10','NIFTY'].forEach(id=>{
+      if(ST.presets.find(p=>p.id===id)) POSITIONS.push({id,weight:1});
+    });
+    renderPositions();
+  }
+}
+
+function renderBanners(){
+  const b=[];
+  if(ST.demo) b.push(`<div class="banner demo"><b>Demo mode.</b> No market feed was reachable, so
+    this is running on synthetic data. Everything works, but the numbers are not real markets and
+    no accuracy figure here means anything. Deploy somewhere with internet access to calibrate on
+    genuine history.</div>`);
+  const inCov=Object.entries(ST.coverage||{}).filter(([k])=>k.startsWith('IN_'));
+  if(!ST.demo && inCov.some(([,c])=>c.fillRate>0.5))
+    b.push(`<div class="banner info"><b>Indian data is thinner than US.</b> G-Sec yields and CPI
+      publish monthly, so daily values are carried forward. Indian results carry wider uncertainty
+      than the US equivalents and should be read as indicative.</div>`);
+  document.getElementById('banners').innerHTML=b.join('');
+}
+
+/* ---------- shocks ---------- */
+function renderShocks(){
+  const groups={};
+  ST.shocks.forEach(s=>{ (groups[s.group]=groups[s.group]||[]).push(s); });
+  let html='';
+  for(const [g,list] of Object.entries(groups)){
+    html+=`<div class="grp">${esc(g)}</div>`;
+    list.forEach(s=>{
+      const v=SHOCKS[s.key]||0;
+      html+=`<div class="sk">
+        <div class="row">
+          <span class="flag ${s.region}">${s.region}</span>
+          <label>${esc(s.label)}</label>
+          <span class="val ${cls(v)}" id="v_${s.key}">${v>0?'+':''}${v}${s.unit}</span>
+        </div>
+        <input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${v}"
+          oninput="setShock('${s.key}',this.value,'${s.unit}')">
+      </div>`;
+    });
+  }
+  document.getElementById('shocks').innerHTML=html;
+  updateShockCount();
+}
+function setShock(k,v,unit){
+  v=Number(v); SHOCKS[k]=v;
+  const el=document.getElementById('v_'+k);
+  el.textContent=(v>0?'+':'')+v+unit;
+  el.className='val '+cls(v);
+  updateShockCount();
+}
+function updateShockCount(){
+  const n=Object.values(SHOCKS).filter(v=>v).length;
+  document.getElementById('shockCount').textContent=n?n+' active':'none set';
+}
+function resetShocks(){ SHOCKS={}; renderShocks(); }
+
+/* ---------- portfolio ---------- */
+function renderPresetSelect(){
+  const byR={};
+  ST.presets.forEach(p=>{ (byR[p.region]=byR[p.region]||[]).push(p); });
+  const names={US:'United States',IN:'India',GL:'Global'};
+  document.getElementById('addSel').innerHTML=Object.entries(byR).map(([r,list])=>
+    `<optgroup label="${names[r]||r}">`+
+    list.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')+`</optgroup>`).join('');
+}
+function addPosition(){
+  const id=document.getElementById('addSel').value;
+  if(!POSITIONS.find(p=>p.id===id)) POSITIONS.push({id,weight:1});
+  renderPositions();
+}
+function removePosition(id){ POSITIONS=POSITIONS.filter(p=>p.id!==id); renderPositions(); }
+function setWeight(id,v){ const p=POSITIONS.find(x=>x.id===id); if(p) p.weight=Number(v)||0; }
+function renderPositions(){
+  document.getElementById('posCount').textContent=POSITIONS.length+' position'+(POSITIONS.length===1?'':'s');
+  document.getElementById('positions').innerHTML = POSITIONS.length
+    ? POSITIONS.map(p=>{
+        const inst=ST.presets.find(x=>x.id===p.id)||{};
+        return `<div class="pos">
+          <span class="flag ${inst.region}">${inst.region}</span>
+          <span class="grow">${esc(inst.name||p.id)}</span>
+          <input type="number" step="0.5" value="${p.weight}" onchange="setWeight('${p.id}',this.value)">
+          <button class="x" onclick="removePosition('${p.id}')">×</button></div>`;
+      }).join('')
+    : '<div class="pb dim" style="font-size:11.5px">No positions. Add one below.</div>';
+}
+
+/* ---------- run ---------- */
+async function runStress(){
+  if(!POSITIONS.length){ alert('Add at least one position.'); return; }
+  const horizonDays=Number(document.getElementById('horizon').value)||1;
+  const propagate=document.getElementById('propagate').checked;
+  const r=await api('/api/stress',{shocks:SHOCKS,positions:POSITIONS,horizonDays,propagate});
+  if(!r.ok){ alert(r.msg||'Could not run.'); return; }
+  LAST={result:r,shocks:{...SHOCKS},episode:null};
+  renderResult(r);
+}
+async function replay(id){
+  if(!POSITIONS.length){ alert('Add at least one position.'); return; }
+  const r=await api('/api/replay',{id,positions:POSITIONS});
+  if(!r.ok){ alert(r.msg||'Could not replay.'); return; }
+  SHOCKS={};
+  Object.entries(r.shocks).forEach(([k,v])=>{ if(ST.shocks.find(s=>s.key===k)) SHOCKS[k]=Math.round(v*10)/10; });
+  renderShocks();
+  document.getElementById('horizon').value=r.tradingDays||20;
+  LAST={result:r,shocks:{...SHOCKS},episode:r.episode};
+  renderResult(r,r.episode);
+}
+
+function renderResult(r,ep){
+  const t=document.getElementById('totalPnL');
+  t.textContent=money(r.totalPnL); t.className='big '+cls(r.totalPnL);
+  document.getElementById('totalSub').innerHTML=
+    `${pct(r.pctOfGross)} of ${money(r.gross)} gross`
+    + (r.band ? ` &nbsp;·&nbsp; 95% band ${money(r.low)} to ${money(r.high)}` : '')
+    + (ep ? ` &nbsp;·&nbsp; <span class="warn">${esc(ep.name)}, ${esc(r.actualFrom)} to ${esc(r.actualTo)}</span>` : '');
+
+  // never fill in a shock silently: show exactly what was inferred and from what
+  const inf=Object.entries(r.inferred||{});
+  const skip=Object.entries(r.skipped||{});
+  const ib=document.getElementById('inferred');
+  const lbl=k=>{const s=ST.shocks.find(x=>x.key===k);return s?s.label:k;};
+  let ih='';
+  if(inf.length) ih+=`<b>Curve moved with your shock.</b> You did not set these, so they were
+      inferred from how they historically moved with the factors you did set:<br>`+
+      inf.map(([k,v])=>{const s=ST.shocks.find(x=>x.key===k);
+        return `<span class="mono">${esc(lbl(k))} ${v.value>0?'+':''}${v.value}${s?s.unit:''}</span>
+          <span class="dim">(β ${v.beta} to ${esc(lbl(v.from))}, R² ${v.r2.toFixed(2)})</span>`;
+      }).join(' &nbsp;·&nbsp; ');
+  if(skip.length) ih+=(inf.length?'<br><br>':'')+
+      `<b>Left unshocked.</b> These were not inferred because the historical link was
+       not strong enough to trust:<br>`+
+      skip.map(([k,v])=>`<span class="mono">${esc(lbl(k))}</span>
+        <span class="dim">${esc(v.reason)}</span>`).join(' &nbsp;·&nbsp; ');
+  ib.style.display=ih?'':'none';
+  ib.innerHTML=ih;
+
+  document.getElementById('results').innerHTML=
+    `<thead><tr><th>POSITION</th><th>METHOD</th><th>NOTIONAL</th><th>P&amp;L</th>
+      <th>CHANGE</th><th>R²</th><th>95% BAND</th></tr></thead><tbody>`+
+    r.rows.map(x=>`<tr>
+      <td><span class="flag ${x.region}">${x.region}</span> ${esc(x.name)}</td>
+      <td><span class="tag ${x.method==='regression'?'est':'exact'}">${x.method==='regression'?'ESTIMATED':'EXACT'}</span></td>
+      <td class="dim">${money(x.notional)}</td>
+      <td class="${cls(x.pnl)}"><b>${money(x.pnl)}</b></td>
+      <td class="${cls(x.pctChange)}">${pct(x.pctChange)}</td>
+      <td class="dim">${x.r2!=null?x.r2.toFixed(2):'—'}</td>
+      <td class="dim">${x.band?'±'+money(x.band):'—'}</td></tr>`).join('')+`</tbody>`;
+
+  const entries=Object.entries(r.attribution||{}).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
+  const max=Math.max(...entries.map(([,v])=>Math.abs(v)),1);
+  document.getElementById('attr').className='';
+  document.getElementById('attr').innerHTML = entries.length
+    ? entries.map(([k,v])=>{
+        const s=ST.shocks.find(x=>x.key===k);
+        const w=Math.abs(v)/max*50;
+        return `<div class="attr">
+          <span class="nm">${esc(s?s.label:k)}</span>
+          <span class="bw"><i style="${v>=0?'left:50%':'right:50%'};width:${w}%;
+            background:${v>=0?'var(--up)':'var(--dn)'}"></i></span>
+          <span class="vv ${cls(v)}">${money(v)}</span></div>`;
+      }).join('')
+    : '<div class="pb dim">No attribution: no shocks were applied.</div>';
+}
+
+/* ---------- episodes, quality, sources ---------- */
+function renderEpisodes(){
+  document.getElementById('episodes').innerHTML=(ST.episodes||[]).map(e=>
+    `<div class="ep" onclick="replay('${e.id}')">
+      <h5><span class="flag ${e.region}">${e.region}</span> ${esc(e.name)}</h5>
+      <p>${esc(e.about)}</p>
+      <div class="d">${esc(e.actualFrom)} → ${esc(e.actualTo)} · ${e.tradingDays} trading days</div>
+    </div>`).join('') || '<div class="pb dim" style="font-size:11.5px">No episodes covered by the loaded data.</div>';
+}
+
+function renderQuality(){
+  const bt=ST.backtest||{};
+  let head='';
+  if(bt.n){
+    head=`<div class="pb" style="border-bottom:1px solid var(--line)">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:11.5px">
+        <div><span class="dim">Episodes tested</span> <b class="mono">${bt.episodes}</b></div>
+        <div><span class="dim">Observations</span> <b class="mono">${bt.n}</b></div>
+        <div><span class="dim">Median error</span> <b class="mono">${bt.medianAbsError.toFixed(2)}%</b></div>
+        <div><span class="dim">90th pct error</span> <b class="mono">${bt.p90AbsError.toFixed(2)}%</b></div>
+        <div><span class="dim">Direction right</span> <b class="mono ${bt.directionAccuracy>0.7?'up':''}">${(bt.directionAccuracy*100).toFixed(0)}%</b></div>
+        <div><span class="dim">Inside 95% band</span> <b class="mono">${(bt.coverage*100).toFixed(0)}%</b></div>
+        <div style="grid-column:1/-1"><span class="dim">Out-of-sample R²</span>
+          <b class="mono ${bt.outOfSampleR2>0.5?'up':bt.outOfSampleR2>0?'warn':'dn'}">${bt.outOfSampleR2.toFixed(3)}</b></div>
+      </div>
+      <p class="dim" style="font-size:10.5px;margin-top:9px;line-height:1.55">
+        Measured by applying the model to real historical crises and comparing predictions with
+        what actually happened. Only estimated instruments are included: adding the exactly-priced
+        ones would inflate these numbers without meaning anything.</p></div>`;
+  } else {
+    head=`<div class="pb dim" style="font-size:11.5px">${esc(bt.note||'No self-validation available.')}</div>`;
+  }
+  const rows=(ST.quality||[]).map(q=>`<tr>
+      <td><span class="flag ${q.region}">${q.region}</span> ${esc(q.name)}</td>
+      <td><span class="tag ${q.deterministic?'exact':'est'}">${q.deterministic?'EXACT':'ESTIMATED'}</span></td>
+      <td class="dim">${q.r2!=null?q.r2.toFixed(3):'—'}</td>
+      <td class="dim">${q.n||'—'}</td></tr>`).join('');
+  document.getElementById('quality').innerHTML=head+
+    `<table><thead><tr><th>INSTRUMENT</th><th>METHOD</th><th>R²</th><th>OBS</th></tr></thead>
+     <tbody>${rows}</tbody></table>`;
+}
+
+function renderSources(){
+  document.getElementById('sources').innerHTML=Object.entries(ST.sources||{}).map(([k,s])=>{
+    const bad=s.synthetic, stale=s.stale;
+    return `<div class="pos" style="font-size:11px">
+      <span class="flag ${s.region}">${s.region}</span>
+      <span class="grow">${esc(s.label)}</span>
+      <span class="${bad?'warn':stale?'dim':'up'}" style="font-size:10px">
+        ${bad?'synthetic':stale?'cached':s.source}</span>
+      <span class="dim mono" style="font-size:10px;width:52px;text-align:right">${s.rows||0}</span></div>`;
+  }).join('');
+}
+
+async function refreshData(){
+  if(!confirm('Re-download every series from source? Takes about a minute.')) return;
+  await api('/api/refresh');
+  document.getElementById('boot').style.display='grid';
+  setTimeout(init,4000);
+}
+
+function exportReport(){
+  if(!LAST){ alert('Run a stress test first.'); return; }
+  const f=document.createElement('form');
+  f.method='POST'; f.action='/api/report'; f.target='_blank';
+  const i=document.createElement('input');
+  i.type='hidden'; i.name='data'; i.value=JSON.stringify(LAST);
+  f.appendChild(i); document.body.appendChild(f);
+  // POST with a JSON body via fetch, then open the result
+  fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({data:LAST})})
+    .then(r=>r.text()).then(html=>{
+      const w=window.open('','_blank');
+      w.document.write(html); w.document.close();
+    });
+  f.remove();
+}
+
+init();
+</script></body></html>

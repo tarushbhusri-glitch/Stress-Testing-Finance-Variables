@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: market-stress-tester
+    runtime: node
+    plan: free
+    buildCommand: echo "no build step, zero dependencies"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      # How far back to pull history. More history means better calibration
+      # but a slower first boot.
+      - key: HISTORY_FROM
+        value: "2005-01-01"
