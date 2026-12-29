@@ -200,11 +200,12 @@ function readCacheAnyAge(key) {
 /* ------------------------------------------------------------
    LOAD
    ------------------------------------------------------------ */
-async function loadSeries(key) {
+async function loadSeries(key, opts = {}) {
   const def = SERIES[key];
   if (!def) throw new Error('Unknown series ' + key);
 
-  const fresh = readCache(key);
+  // a forced refresh skips the fresh cache but keeps it as a fallback
+  const fresh = opts.force ? null : readCache(key);
   if (fresh) return { ...fresh, key, def };
 
   try {
@@ -221,14 +222,14 @@ async function loadSeries(key) {
   }
 }
 
-async function loadAll(keys = Object.keys(SERIES)) {
+async function loadAll(keys = Object.keys(SERIES), opts = {}) {
   const results = {};
   // modest concurrency: polite to the sources, still quick
   const batch = 4;
   for (let i = 0; i < keys.length; i += batch) {
     const slice = keys.slice(i, i + batch);
     const got = await Promise.all(slice.map(async k => {
-      try { return await loadSeries(k); }
+      try { return await loadSeries(k, opts); }
       catch (e) { return { key: k, def: SERIES[k], rows: [], error: e.message, synthetic: true }; }
     }));
     got.forEach(g => { results[g.key] = g; });
@@ -299,4 +300,4 @@ function toChanges(aligned, step = 1) {
   return out;
 }
 
-module.exports = { SERIES, loadSeries, loadAll, align, toChanges, CACHE_DIR };
+module.exports = { SERIES, loadSeries, loadAll, align, toChanges, synth, CACHE_DIR };

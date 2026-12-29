@@ -165,3 +165,36 @@ Educational and analytical use. Not investment advice.
 Copyright © 2026 Tarush Bhusri. All rights reserved. Unauthorised use, reproduction,
 modification or distribution, in whole or in part, is prohibited without prior written
 permission and will be prosecuted to the fullest extent of applicable law.
+
+---
+
+## Security
+
+There are no logins, passwords or API keys in this app: it only reads free public data
+(FRED, Stooq) on the server, and the browser talks only to this server. So there is
+nothing to hash and no roles to check. What the server does enforce:
+
+- **Input is data, never code.** Positions must name a preset instrument, shocks must be
+  known factor keys with numeric values, sizes and horizons are capped, and numeric
+  overrides are bounded so one request cannot hang the CPU. Every value placed in the
+  exported HTML report is escaped or coerced to a number.
+- **Rate limits** (per IP, in memory): 120 API requests a minute, 40 pricing/report
+  requests a minute, and data refresh 3 an hour per IP and at most once per cooldown
+  site-wide. Over the limit returns HTTP 429 with `Retry-After`.
+- **Refresh** is POST-only and keeps serving the current data until the new download
+  finishes; if the download fails the previous data and cache stay in place.
+- **Headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and framing limited
+  to this site (`frame-ancestors 'self'`). The report has a strict CSP.
+
+Optional environment variables (all have safe defaults; nothing needs to change on Render):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `RATE_LIMIT_PER_MIN` | 120 | General API requests per IP per minute |
+| `COMPUTE_LIMIT_PER_MIN` | 40 | Stress, replay and report requests per IP per minute |
+| `REFRESH_COOLDOWN_MIN` | 15 | Minimum minutes between data refreshes, site-wide |
+| `FRAME_ANCESTORS` | `'self'` | Who may embed the app in an iframe, e.g. `'self' https://your-portfolio.example` |
+| `TRUST_PROXY` | on when on Render | Use `X-Forwarded-For` for the client IP; set `0` to disable, `1` to force on |
+
+Tests: `npm test` (uses Node's built-in test runner, no installs).
+
