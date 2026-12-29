@@ -481,7 +481,8 @@ function renderSources(){
 
 async function refreshData(){
   if(!confirm('Re-download every series from source? Takes about a minute.')) return;
-  await api('/api/refresh');
+  const r=await api('/api/refresh');
+  if(r&&r.ok===false){ alert(r.msg||'Could not refresh right now.'); return; }
   document.getElementById('boot').style.display='grid';
   setTimeout(init,4000);
 }

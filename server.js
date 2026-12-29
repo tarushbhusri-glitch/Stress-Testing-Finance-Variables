@@ -21,6 +21,7 @@ const D = require('./data.js');
 const E = require('./engine.js');
 const P = require('./episodes.js');
 const Q = require('./quant.js');
+const S = require('./security.js');
 
 const PORT = process.env.PORT || 8090;
 const FROM = process.env.HISTORY_FROM || '2005-01-01';
@@ -30,12 +31,27 @@ let STATE = { ready:false, booting:true, error:null };
 /* ------------------------------------------------------------
    BOOT: load, align, calibrate, self-validate
    ------------------------------------------------------------ */
-async function boot() {
+async function boot(opts = {}) {
   const t0 = Date.now();
   console.log('  loading market history…');
 
   const keys = Object.keys(D.SERIES);
-  const raw = await D.loadAll(keys);
+  const raw = await D.loadAll(keys, opts);
+  STATE = buildState(raw, t0);
+  const bt = STATE.backtest;
+
+  console.log(`  ready in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  console.log(`  ${STATE.liveSeries}/${keys.length} series live${STATE.demo ? '  [DEMO MODE: synthetic data]' : ''}`);
+  if (STATE.span) console.log(`  history ${STATE.span.from} to ${STATE.span.to} (${STATE.span.observations} obs)`);
+  if (bt.summary.n) {
+    console.log(`  self-validation: ${bt.summary.n} observations across ${bt.summary.episodes} historical episodes`);
+    console.log(`    median absolute error ${bt.summary.medianAbsError.toFixed(2)}%  ·  direction ${(bt.summary.directionAccuracy * 100).toFixed(0)}%`);
+  }
+}
+
+/** Pure: raw series in, ready state out. */
+function buildState(raw, t0 = Date.now()) {
+  const keys = Object.keys(D.SERIES);
 
   const live = Object.values(raw).filter(s => !s.synthetic).length;
   const demo = live === 0;
@@ -48,7 +64,7 @@ async function boot() {
   const bt      = P.backtest(aligned, calib, E);
   const episodes = P.availableEpisodes(aligned);
 
-  STATE = {
+  return {
     ready: true, booting: false, error: null,
     demo, liveSeries: live, totalSeries: keys.length,
     sources: Object.fromEntries(Object.entries(raw).map(([k, s]) => [k, {
@@ -68,14 +84,6 @@ async function boot() {
       : null,
     bootMs: Date.now() - t0
   };
-
-  console.log(`  ready in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-  console.log(`  ${live}/${keys.length} series live${demo ? '  [DEMO MODE: synthetic data]' : ''}`);
-  if (STATE.span) console.log(`  history ${STATE.span.from} to ${STATE.span.to} (${STATE.span.observations} obs)`);
-  if (bt.summary.n) {
-    console.log(`  self-validation: ${bt.summary.n} observations across ${bt.summary.episodes} historical episodes`);
-    console.log(`    median absolute error ${bt.summary.medianAbsError.toFixed(2)}%  ·  direction ${(bt.summary.directionAccuracy * 100).toFixed(0)}%`);
-  }
 }
 
 /* Public view of calibration quality, so the UI can be honest. */
@@ -100,31 +108,86 @@ function modelQuality() {
 /* ------------------------------------------------------------
    HTTP
    ------------------------------------------------------------ */
-function send(res, code, body, type = 'application/json') {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+const MAX_BODY = 512 * 1024;           // a full report payload is well under this
+const SHOCK_KEYS_ALLOWED = Object.keys(D.SERIES);
+const REFRESH_COOLDOWN_MS = Math.max(1, Number(process.env.REFRESH_COOLDOWN_MIN) || 15) * 60000;
+
+/* Per-IP limits. Generous for a person using the page, tight enough
+   that a script cannot hammer the pricing engine or the data sources. */
+const LIMIT = {
+  api:     S.createRateLimiter({ windowMs: 60000,   max: Number(process.env.RATE_LIMIT_PER_MIN) || 120 }),
+  compute: S.createRateLimiter({ windowMs: 60000,   max: Number(process.env.COMPUTE_LIMIT_PER_MIN) || 40 }),
+  refresh: S.createRateLimiter({ windowMs: 3600000, max: 3 })
+};
+const COMPUTE = new Set(['/api/stress', '/api/replay', '/api/report']);
+let REFRESH = { running: false, lastAt: 0 };
+
+function send(res, code, body, type = 'application/json', extra = {}) {
+  res.writeHead(code, { ...S.securityHeaders(), 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : ''),
+                        'Cache-Control': 'no-store', ...extra });
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 function sendFile(res, name, type) {
   fs.readFile(path.join(__dirname, name), (e, d) =>
     e ? send(res, 404, 'not found', 'text/plain') : send(res, 200, d.toString(), type));
 }
+function tooMany(res, retryAfter) {
+  send(res, 429, { ok:false, msg:'Too many requests. Please wait a moment and try again.' },
+       'application/json', { 'Retry-After': String(retryAfter) });
+}
 
 const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x');
+  let u;
+  try { u = new URL(req.url, 'http://x'); } catch { return send(res, 400, { ok:false, msg:'bad request' }); }
+  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'HEAD')
+    return send(res, 405, { ok:false, msg:'method not allowed' }, 'application/json', { Allow: 'GET, POST' });
+
+  // rate limits: everything under /api, tighter for the pricing endpoints
+  if (u.pathname.startsWith('/api/')) {
+    const ip = S.clientIp(req);
+    for (const l of [LIMIT.api, COMPUTE.has(u.pathname) ? LIMIT.compute : null]) {
+      if (!l) continue;
+      const r = l.hit(ip);
+      if (!r.ok) { req.resume(); return tooMany(res, r.retryAfter); }
+    }
+    req.clientIp = ip;
+  }
+
   if (req.method === 'POST') {
-    let body = '';
-    req.on('data', c => { body += c; if (body.length > 2e6) req.destroy(); });
+    let body = '', size = 0, aborted = false;
+    req.on('data', c => {
+      if (aborted) return;
+      size += c.length;
+      if (size > MAX_BODY) {
+        aborted = true;
+        send(res, 413, { ok:false, msg:'Request too large.' }, 'application/json', { Connection: 'close' });
+        req.destroy();
+        return;
+      }
+      body += c;
+    });
     req.on('end', () => {
+      if (aborted) return;
       let d = {};
       try { d = JSON.parse(body || '{}'); } catch {}
-      handle(u.pathname, d, res, u);
+      if (d === null || typeof d !== 'object' || Array.isArray(d)) d = {};
+      safeHandle(u.pathname, d, res, u, req);
     });
     return;
   }
-  handle(u.pathname, Object.fromEntries(u.searchParams), res, u);
+  safeHandle(u.pathname, Object.fromEntries(u.searchParams), res, u, req);
 });
 
-function handle(pathname, q, res, u) {
+/* A malformed request must never take the process down for everyone. */
+function safeHandle(pathname, q, res, u, req) {
+  try { handle(pathname, q, res, u, req); }
+  catch (e) {
+    console.error('  request error on', pathname, '-', e && e.message);
+    if (!res.headersSent) send(res, 500, { ok:false, msg:'Could not process that request.' });
+  }
+}
+
+function handle(pathname, q, res, u, req = { method: 'POST' }) {
   if (pathname === '/healthz')
     return send(res, 200, { ok: true, ready: STATE.ready, demo: STATE.demo });
 
@@ -150,9 +213,9 @@ function handle(pathname, q, res, u) {
       });
 
     case '/api/stress': {
-      const userShocks = q.shocks || {};
-      const positions = Array.isArray(q.positions) ? q.positions : [];
-      const horizon = Math.max(1, Number(q.horizonDays) || 1);
+      const userShocks = S.sanitizeShocks(q.shocks, SHOCK_KEYS_ALLOWED);
+      const positions = S.sanitizePositions(q.positions, E.PRESETS);
+      const horizon = S.sanitizeHorizon(q.horizonDays);
       if (!positions.length)
         return send(res, 200, { ok:false, msg:'Add at least one position.' });
       // fill in curve points the user did not name, from historical co-movement
@@ -164,10 +227,11 @@ function handle(pathname, q, res, u) {
     }
 
     case '/api/replay': {
-      const ep = STATE.episodes.find(e => e.id === q.id);
+      const id = S.sanitizeId(q.id);
+      const ep = STATE.episodes.find(e => e.id === id);
       if (!ep || !ep.available) return send(res, 200, { ok:false, msg:'Episode not available in the loaded data.' });
       const es = P.episodeShocks(STATE.aligned, ep);
-      const positions = Array.isArray(q.positions) ? q.positions : [];
+      const positions = S.sanitizePositions(q.positions, E.PRESETS);
       if (!positions.length) return send(res, 200, { ok:false, msg:'Add at least one position.' });
       const r = E.stressPortfolio(positions, STATE.market, es.shocks, STATE.calib, es.tradingDays);
       return send(res, 200, { ok:true, episode:ep, ...es, ...r, demo:STATE.demo });
@@ -177,15 +241,37 @@ function handle(pathname, q, res, u) {
       return send(res, 200, { ok:true, ...STATE.backtest, demo:STATE.demo });
 
     case '/api/refresh': {
-      // force a reload from source, bypassing the cache
-      try { fs.rmSync(D.CACHE_DIR, { recursive:true, force:true }); } catch {}
-      STATE = { ready:false, booting:true, error:null };
-      boot().catch(e => { STATE = { ready:false, booting:false, error:e.message }; });
+      /* Re-download from source, bypassing the fresh cache. Anyone can
+         ask, so it is POST-only, limited per IP, and runs at most once
+         per cooldown site-wide. The current data keeps serving until the
+         new load finishes, and the old cache stays as a fallback, so a
+         refresh can no longer take the site down or push it into demo
+         mode. */
+      if (req.method !== 'POST')
+        return send(res, 405, { ok:false, msg:'Use POST.' }, 'application/json', { Allow: 'POST' });
+      if (REFRESH.running)
+        return send(res, 200, { ok:true, msg:'Already refreshing. Reload in a minute.' });
+      const wait = REFRESH.lastAt + REFRESH_COOLDOWN_MS - Date.now();
+      if (wait > 0)
+        return send(res, 429, { ok:false, msg:'Data was refreshed recently. Try again later.' },
+                    'application/json', { 'Retry-After': String(Math.ceil(wait / 1000)) });
+      const lim = LIMIT.refresh.hit(req.clientIp || 'unknown');
+      if (!lim.ok) return tooMany(res, lim.retryAfter);
+      REFRESH = { running: true, lastAt: Date.now() };
+      const prev = STATE;
+      boot({ force: true })
+        .catch(e => { console.error('  refresh failed:', e.message); STATE = prev; })
+        .finally(() => { REFRESH.running = false; });
       return send(res, 200, { ok:true, msg:'Refreshing from source. Reload in a minute.' });
     }
 
     case '/api/report':
-      return send(res, 200, buildReport(q), 'text/html');
+      // POST only: a GET link could otherwise render attacker-chosen text on this site
+      if (req.method !== 'POST')
+        return send(res, 405, { ok:false, msg:'Use POST.' }, 'application/json', { Allow: 'POST' });
+      return send(res, 200, buildReport(q), 'text/html', {
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+      });
   }
   send(res, 404, { ok:false, msg:'not found' });
 }
@@ -196,14 +282,21 @@ function handle(pathname, q, res, u) {
    PDF cleanly, so results can be circulated without the tool.
    ------------------------------------------------------------ */
 function buildReport(q) {
+  /* The payload comes from the browser, so every field is data to be
+     escaped or coerced to a number before it touches the HTML. */
   let payload = {};
   try { payload = typeof q.data === 'string' ? JSON.parse(q.data) : (q.data || {}); } catch {}
-  const r = payload.result || {};
-  const shocks = payload.shocks || {};
-  const rows = r.rows || [];
-  const money = n => (n < 0 ? '-' : '') + '$' + Math.abs(n || 0).toLocaleString('en-US', { maximumFractionDigits:0 });
-  const pct = n => (n >= 0 ? '+' : '') + (n || 0).toFixed(2) + '%';
-  const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  if (payload === null || typeof payload !== 'object') payload = {};
+  const obj = o => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+  const n0 = v => { const n = S.num(v); return n === null ? 0 : n; };
+  const nOrNull = v => S.num(v);
+  const r = obj(payload.result);
+  const shocks = S.sanitizeShocks(payload.shocks, SHOCK_KEYS_ALLOWED);
+  const rows = (Array.isArray(r.rows) ? r.rows : []).slice(0, S.LIMITS.maxPositions).map(obj);
+  const money = v => { const n = n0(v); return (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits:0 }); };
+  const pct = v => { const n = n0(v); return (n >= 0 ? '+' : '') + n.toFixed(2) + '%'; };
+  const esc = s => String(s == null ? '' : s).slice(0, 200).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const shockLabel = k => (E.SHOCKS.find(s => s.key === k) || {}).label || k;
   const shockUnit  = k => (E.SHOCKS.find(s => s.key === k) || {}).unit || '';
   const bt = STATE.backtest.summary;
@@ -216,12 +309,14 @@ function buildReport(q) {
       <td class="c">${esc(x.region)}</td>
       <td class="c">${x.method === 'regression' ? 'estimated' : 'exact'}</td>
       <td class="n">${money(x.notional)}</td>
-      <td class="n ${x.pnl >= 0 ? 'up' : 'dn'}">${money(x.pnl)}</td>
-      <td class="n ${x.pctChange >= 0 ? 'up' : 'dn'}">${pct(x.pctChange)}</td>
-      <td class="c">${x.r2 != null ? x.r2.toFixed(2) : '—'}</td>
-      <td class="n">${x.band ? '±' + money(x.band) : '—'}</td></tr>`).join('');
+      <td class="n ${n0(x.pnl) >= 0 ? 'up' : 'dn'}">${money(x.pnl)}</td>
+      <td class="n ${n0(x.pctChange) >= 0 ? 'up' : 'dn'}">${pct(x.pctChange)}</td>
+      <td class="c">${nOrNull(x.r2) != null ? nOrNull(x.r2).toFixed(2) : '—'}</td>
+      <td class="n">${n0(x.band) ? '±' + money(x.band) : '—'}</td></tr>`).join('');
 
-  const attrRows = Object.entries(r.attribution || {})
+  const attrRows = Object.entries(obj(r.attribution))
+    .filter(([k]) => SHOCK_KEYS_ALLOWED.includes(k))
+    .map(([k, v]) => [k, n0(v)])
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
     .map(([k, v]) => `<tr><td>${esc(shockLabel(k))}</td>
       <td class="n ${v >= 0 ? 'up' : 'dn'}">${money(v)}</td></tr>`).join('');
@@ -259,9 +354,9 @@ ${STATE.demo ? `<div class="warn"><b>Demo mode.</b> This run used synthetic data
 
 <div class="head">
   <div>Portfolio profit and loss under the applied shock</div>
-  <div class="big ${(r.totalPnL || 0) >= 0 ? 'up' : 'dn'}">${money(r.totalPnL)}</div>
+  <div class="big ${n0(r.totalPnL) >= 0 ? 'up' : 'dn'}">${money(r.totalPnL)}</div>
   <div class="sub" style="margin:4px 0 0">${pct(r.pctOfGross)} of ${money(r.gross)} gross exposure
-   ${r.band ? ` · 95% interval ${money(r.low)} to ${money(r.high)}` : ''}</div>
+   ${n0(r.band) ? ` · 95% interval ${money(r.low)} to ${money(r.high)}` : ''}</div>
 </div>
 
 <h2>Shocks applied</h2>
@@ -309,7 +404,7 @@ ${bt && bt.n ? `<table>
 /* ------------------------------------------------------------
    START
    ------------------------------------------------------------ */
-server.listen(PORT, '0.0.0.0', () => {
+function start() { server.listen(PORT, '0.0.0.0', () => {
   const hosted = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL;
   let base = hosted;
   if (!base) {
@@ -327,4 +422,10 @@ server.listen(PORT, '0.0.0.0', () => {
     console.error('  boot failed:', e.message);
     STATE = { ready:false, booting:false, error:e.message };
   });
-});
+}); }
+
+if (require.main === module) start();
+
+/* test hooks */
+module.exports = { server, handle, buildReport, buildState,
+  _setState: s => { STATE = s; }, _resetRefresh: () => { REFRESH = { running:false, lastAt:0 }; } };
